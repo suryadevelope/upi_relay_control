@@ -78,6 +78,9 @@ enum DisplayDriverType {
 #define MAX_RULES                  10
 #define MAX_TRANSACTIONS_LOGGED    15
 
+// Maximum relay ON / OFF / wait time per payment card (24 hours)
+#define MAX_RELAY_SECONDS          86400UL
+
 // QR & Polling timeouts
 #define QR_EXPIRY_SECONDS          300      // 5 minutes
 #define STATUS_POLL_INTERVAL_MS    600      // Poll backend every 600ms (fast confirmation, stays within Razorpay rate limits)

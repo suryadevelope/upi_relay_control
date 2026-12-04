@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand -->
+    <color name="brand_primary">#C9BFFF</color>
+    <color name="brand_on_primary">#2A0E8C</color>
+    <color name="brand_primary_container">#4127C9</color>
+    <color name="brand_on_primary_container">#E9E1FF</color>
+    <color name="brand_secondary">#FFB86B</color>
+    <color name="brand_on_secondary">#4A2800</color>
+    <color name="brand_secondary_container">#6A3C00</color>
+    <color name="brand_on_secondary_container">#FFE3BF</color>
+    <color name="brand_tertiary">#4DD9C8</color>
+    <color name="brand_on_tertiary">#003731</color>
+
+    <!-- App surfaces -->
+    <color name="app_background">#141218</color>
+    <color name="app_surface">#1D1B21</color>
+    <color name="app_surface_variant">#29262F</color>
+    <color name="app_on_surface">#E7E1EA</color>
+    <color name="app_on_surface_variant">#B8B1C2</color>
+    <color name="app_outline">#938D9E</color>
+    <color name="app_outline_variant">#48434F</color>
+
+    <!-- Semantic -->
+    <color name="success">#5BD48E</color>
+    <color name="success_container">#0B3B22</color>
+    <color name="on_success_container">#B9F2D0</color>
+    <color name="success_chip">#1B6B3C</color>
+    <color name="danger">#FFB4AB</color>
+    <color name="danger_container">#5C1414</color>
+    <color name="on_danger_container">#FFDAD6</color>
+    <color name="danger_chip">#8C1D1D</color>
+    <color name="warning">#FFB95C</color>
+    <color name="warning_container">#4A2D00</color>
+    <color name="on_warning_container">#FFE7C2</color>
+    <color name="info">#A8C8FF</color>
+    <color name="info_container">#0A2E5C</color>
+    <color name="on_info_container">#DCE8FF</color>
+    <color name="neutral_chip">#35313B</color>
+    <color name="on_neutral_chip">#D8D2E0</color>
+</resources>

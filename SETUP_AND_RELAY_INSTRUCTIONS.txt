@@ -1,0 +1,1758 @@
+================================================================================
+ SMART GATEWAY / FUNN HUB ARCADE
+ DEVICE SETUP AND RELAY INSTRUCTIONS
+ Firmware 2.0.0
+================================================================================
+
+This document explains how to set up the ESP32 payment gateway and, in detail,
+how the relay behaves for every action: timer payments, pulse-message payments,
+pulse-count payments, Mode 2, relay test, emergency stop, service stop, failed
+payments, and power loss. Every relay action has a worked example with a
+second-by-second timeline.
+
+Read Section 9 and Section 10 first if you only need the relay behaviour.
+Read Sections 3 to 8 for installation and configuration.
+
+CONTENTS
+  1. What this device does
+  2. Parts you need
+  3. Wiring the hardware
+  4. Flashing the firmware
+  5. First boot and Wi-Fi setup
+  6. Installing and using the desktop admin app
+  7. Connecting the device to the payment backend
+  8. Payment cards: amount + relay action
+  9. Relay behaviour in detail (all actions)
+ 10. Worked relay examples with timelines
+ 11. Daily operation
+ 12. Troubleshooting
+ 13. Quick reference
+ Appendix A. Local admin API
+ Appendix B. Pin map
+
+
+RELAY QUICK CHEAT SHEET
+================================================================================
+
+  Timer:           Relay ON once for D seconds.
+                   Example: D=120 -> ON from 0:00 to 2:00, then OFF.
+
+  Pulse message:   Relay ON for A seconds, OFF, show message, wait W seconds.
+                   Example: A=3, W=60 -> ON 0:00-0:03, OFF 0:03-1:03.
+
+  Pulse count:     Relay ON A seconds / OFF B seconds, repeated N times.
+                   There is no OFF gap after the last pulse.
+                   Example: N=5, A=2, B=1 -> 14 seconds total.
+
+  Mode 2:          Every payment gets a fixed 5-second relay ON.
+                   Overrides Timer, Pulse message, and Pulse count.
+
+  Relay test:      Relay ON for N seconds (1 to 60). No payment, no QR.
+
+  Relay OFF now:   Relay OFF immediately; cancels the running sequence.
+
+  Stop service:    Relay OFF immediately; no new payments; survives reboot.
+
+  Cancel payment:  Cancels the QR only (while the QR is shown). The relay was
+                   never ON.
+
+  Failed/expired:  Relay never turns ON.
+
+  Boot/power:      Relay is OFF at boot and after power loss.
+
+  The relay only turns ON after a captured, non-duplicate payment while the
+  service is enabled, or after an admin relay test.
+
+
+================================================================================
+1. WHAT THIS DEVICE DOES
+================================================================================
+
+The device is an ESP32 arcade payment controller with one relay output.
+
+A customer:
+  1. Selects an amount card on the 2.8 inch colour screen.
+  2. Presses ENTER to confirm.
+  3. Scans the UPI QR code with any UPI app and pays.
+  4. The device asks the cloud backend whether the payment was captured.
+  5. When captured, the device energizes the relay using the behaviour that was
+     configured for that amount card.
+  6. The relay turns off automatically when the sequence ends.
+
+The relay is the only output. It does not switch a mains load directly. It
+drives a relay module, and the relay module switches the game, motor, lamp, or
+other load.
+
+Important: the relay is guaranteed OFF at boot and stays OFF for every failed,
+expired, cancelled, or duplicate payment. It only turns ON after a verified
+payment (or an admin relay test).
+
+
+================================================================================
+2. PARTS YOU NEED
+================================================================================
+
+  * ESP32 DevKit V1 board (esp32doit-devkit-v1) or equivalent ESP32 Dev Module.
+  * KMRTM24024-SPI 2.8 inch TFT module:
+      - ST7789 panel (default firmware build), or
+      - ILI9341 panel (change two build flags before flashing; see Section 4).
+  * Five momentary push buttons (normally open).
+  * One relay module:
+      - 1 channel,
+      - 5 V coil,
+      - ACTIVE HIGH input (HIGH = relay ON),
+      - opto-isolated module strongly recommended.
+  * 5 V, 2 A power supply (more if the relay coil and display need it).
+  * Connecting wires, ferrules, heat-shrink, and a project box.
+  * For mains loads: fuse, enclosure, cable glands, and a qualified electrician.
+
+Do NOT connect a bare relay coil directly to an ESP32 GPIO. A GPIO can supply
+only a few milliamps at 3.3 V. Use a relay module with a driver transistor or
+opto-isolator.
+
+
+================================================================================
+3. WIRING THE HARDWARE
+================================================================================
+
+3.1 ESP32 PIN MAP (firmware defaults)
+
+  Function          ESP32 pin    Notes
+  ----------------  -----------  ----------------------------------------------
+  Relay input       GPIO 26      Active HIGH. Add a 10 k pull-down to GND.
+  Button ENTER      GPIO 32      Button to GND, internal pull-up.
+  Button DOWN       GPIO 13      Button to GND, internal pull-up.
+  Button UP         GPIO 25      Button to GND, internal pull-up.
+  Button RIGHT      GPIO 16      Button to GND, internal pull-up.
+  Button LEFT       GPIO 33      Button to GND, internal pull-up.
+  TFT MOSI          GPIO 23      SPI data to display.
+  TFT SCLK          GPIO 18      SPI clock.
+  TFT MISO          GPIO 19      SPI data from display (usually not needed).
+  TFT CS            GPIO 5       Display chip select.
+  TFT DC            GPIO 21      Display data/command.
+  TFT RST           GPIO 22      Display reset.
+  TFT BL            GPIO 4       Display backlight.
+  TFT VCC           3.3 V        Check your module's voltage requirement.
+  TFT GND           GND
+  Relay VCC         5 V          From the 5 V supply, not from a GPIO.
+  Relay GND         GND          Must be common with the ESP32 GND.
+
+Touch and microSD on the display module are not used by this firmware.
+
+3.2 Buttons
+
+  * Wire one side of each button to the GPIO and the other side to GND.
+  * The firmware enables the internal pull-up, so the pin is HIGH when idle and
+    LOW when pressed. No external resistor is needed.
+  * Use normally-open momentary buttons.
+  * Keep button wires short. Long unshielded wires can pick up noise.
+  * After boot, the serial monitor prints each button's idle level. It should
+    say HIGH (ok). If it says LOW (check wiring!), the button is shorted or
+    wired to the wrong pin.
+
+3.3 Relay module input side
+
+  * Relay module VCC  -> 5 V supply.
+  * Relay module GND  -> common GND with the ESP32.
+  * Relay module IN   -> GPIO 26.
+  * Add a 10 k resistor from GPIO 26 to GND. This holds the relay input LOW
+    while the ESP32 is booting, before the firmware runs, and prevents a short
+    click or an unsafe ON pulse at power-up.
+  * The firmware is compiled for an ACTIVE HIGH module:
+        HIGH on GPIO 26 = relay energized = ON
+        LOW  on GPIO 26 = relay released  = OFF
+  * If you use an ACTIVE LOW module, the logic is inverted. Either use an
+    inverting transistor stage, or change DEFAULT_RELAY_ACTIVE_HIGH to false in
+    include/Config.h, erase the ESP32 flash, and reflash. See Section 4.4.
+    Do not leave an active-low module connected with the default firmware: the
+    relay will be ON when the software believes it is OFF.
+
+3.4 Relay output side (the load)
+
+  * Use the COM and NO contacts for game control:
+        COM  = incoming live/positive supply for the load
+        NO   = outgoing live/positive to the load
+    When the relay is OFF, COM-NO is open and the load is unpowered.
+    When the relay is ON, COM-NO closes and the load is powered.
+  * Do NOT use the NC contact for game control. With an OFF relay, COM-NC is
+    closed, so the load would be ON whenever the relay is OFF.
+  * For an AC mains load: switch the LIVE wire through COM-NO. Keep neutral and
+    earth continuous. Add a fuse on the live side. Put everything in an
+    enclosure. Use a qualified electrician.
+  * For a DC load: add a flyback diode across the load (cathode to positive) if
+    the load is inductive (motor, solenoid, coil). The diode inside the relay
+    module protects the relay coil, not your load.
+  * For an AC inductive load: add an RC snubber or MOV across the load.
+  * Check the relay module's contact rating. For large motors or heaters, use
+    the relay to drive a contactor, not the load directly.
+
+3.5 Power
+
+  * ESP32 5 V/VIN from the 5 V supply.
+  * Display 3.3 V from the ESP32 board's 3.3 V pin if the board regulator can
+    supply it. Otherwise use a separate 3.3 V regulator.
+  * Relay coil from 5 V.
+  * All grounds must be common unless you use a fully isolated relay module with
+    a separate isolated supply. If in doubt, common ground.
+  * Use a 5 V 2 A supply as a minimum. Weak USB power is a common cause of
+    random resets, Wi-Fi drops, and relay glitches.
+  * Add a 470 uF to 1000 uF electrolytic capacitor across 5 V and GND near the
+    ESP32 if the supply leads are long.
+
+3.6 Wiring diagram (active-high relay, NO contact)
+
+  ESP32 DevKit V1                 Relay module              Load
+  ----------------                ------------              ----------------
+  GPIO 26  -------------------->  IN
+  5 V      -------------------->  VCC
+  GND      -------------------->  GND
+                                   COM  <------------------  + supply / L
+                                   NO   ------------------>  load + / load L
+                                   NC       not connected
+
+  Buttons (one per input):
+  GPIO 32/13/25/16/33 ----[ push button ]---- GND
+
+  Pull-down on the relay input:
+  GPIO 26 ----+---- 10 k ---- GND
+              |
+              +---- relay IN
+
+  Display (SPI):
+  ESP32 3.3 V -> TFT VCC
+  ESP32 GND   -> TFT GND
+  GPIO 23     -> MOSI
+  GPIO 18     -> SCLK
+  GPIO 19     -> MISO (optional)
+  GPIO 5      -> CS
+  GPIO 21     -> DC
+  GPIO 22     -> RST
+  GPIO 4      -> BL
+
+SAFETY: Mains voltage can kill. If you are not qualified, use a low-voltage
+load or a plug-in relay module and have an electrician wire the mains side.
+Never work on live wiring. Always unplug before changing connections.
+
+
+================================================================================
+4. FLASHING THE FIRMWARE
+================================================================================
+
+4.1 Software
+
+  * Install Visual Studio Code.
+  * Install the PlatformIO IDE extension.
+  * Open this project folder in VS Code.
+  * Connect the ESP32 by USB. Install the USB-to-serial driver if Windows does
+    not show a COM port.
+
+4.2 Build and upload
+
+  * In PlatformIO, select the environment:
+        env:esp32doit-devkit-v1
+  * Build:   pio run
+  * Upload:  pio run -t upload
+  * Monitor: pio device monitor -b 115200
+
+  Or use the PlatformIO toolbar buttons: Build, Upload, Monitor.
+
+  At 115200 baud you will see lines such as:
+        FUNNHUB ARCADE PAYMENT SYSTEM - FIRMWARE 2.0.0
+        [RELAY] Initialized on GPIO 26 (Active HIGH, Initial state: OFF)
+        [DISPLAY] Detected controller: ST7789 | Compiled driver: ST7789
+        [WIFI] Access Point 'SmartGateway-Setup' started on IP: 192.168.4.1
+        [API] Admin API listening on port 8080 (LAN + hotspot)
+
+4.3 Display driver selection
+
+  The firmware is compiled for one display controller. The default is ST7789:
+
+        -DST7789_DRIVER=1
+        -DSPI_FREQUENCY=20000000
+        -DSPI_READ_FREQUENCY=1000000
+
+  If your 2.8 inch module is ILI9341, edit platformio.ini build_flags:
+
+        remove:  -DST7789_DRIVER=1
+        add:     -DILI9341_DRIVER=1
+        change:  -DSPI_FREQUENCY=10000000
+        change:  -DSPI_READ_FREQUENCY=2000000
+
+  Then clean, rebuild, and upload. The firmware auto-detects the panel at boot
+  and prints a warning if the detected controller does not match the compiled
+  driver. A mismatch usually shows a white screen, shifted image, or wrong
+  colours.
+
+4.4 Erasing the flash (fresh start or relay logic change)
+
+  The relay pin, relay active level, display pins, and card settings are stored
+  in ESP32 NVS. Changing a default in Config.h does not change a device that has
+  already booted once. To apply new defaults:
+
+        pio run -t erase
+        pio run -t upload
+
+  Erasing the flash deletes all settings, Wi-Fi credentials, admin password, and
+  transaction history. The device returns to factory defaults.
+
+4.5 Factory defaults after erase
+
+  Device name:        FUNNHUB ARCADE
+  Hotspot SSID:       SmartGateway-Setup
+  Hotspot password:   gateway1234
+  Hotspot IP:         192.168.4.1
+  Device admin:       admin / admin123
+  Relay pin:          GPIO 26
+  Relay logic:        Active HIGH
+  Backend URL:        https://upirelay.up.railway.app
+  Device key:         sg_device_secret_key_123
+  Payment cards:
+        Rs. 1   -> Timer, 10 seconds
+        Rs. 5   -> Timer, 60 seconds
+        Rs. 10  -> Timer, 180 seconds
+  Service:            ENABLED
+  Mode 2:             OFF
+
+
+================================================================================
+5. FIRST BOOT AND WI-FI SETUP
+================================================================================
+
+5.1 Power on
+
+  * The relay is forced OFF during startup.
+  * The TFT shows the card menu. With factory defaults you will see Rs. 1,
+    Rs. 5, and Rs. 10 cards.
+  * The header shows a red OFF badge until the device connects to the internet
+    Wi-Fi. After connection it shows a green WIFI badge.
+  * The device always creates its own hotspot, even when it is connected to your
+    internet Wi-Fi.
+
+5.2 Connect to the device hotspot
+
+  On a phone or laptop:
+    1. Open the Wi-Fi list.
+    2. Connect to:  SmartGateway-Setup
+    3. Password:    gateway1234
+    4. If warned that there is no internet, choose "Stay connected".
+
+  The device hotspot address is 192.168.4.1.
+
+5.3 Open the Wi-Fi setup page
+
+  In a browser, open:
+
+        http://192.168.4.1
+
+  A login box appears. Use the DEVICE admin account:
+
+        Username: admin
+        Password: admin123
+
+  This is HTTP Basic authentication over the WPA2 hotspot. It is not the
+  desktop app login.
+
+  On the page:
+    1. Click "Scan networks".
+    2. Choose your internet Wi-Fi from the list, or type its name.
+    3. Type the Wi-Fi password.
+    4. Click "Save and connect".
+
+  The device connects. The page reports "Saved. The device is connecting to
+  Wi-Fi...". The hotspot remains available. Check the TFT header: it should
+  change from OFF to WIFI. The Info screen (RIGHT button) shows the device's
+  new LAN IP address.
+
+5.4 Alternative: set Wi-Fi from the desktop app
+
+  * Connect the PC to the device hotspot.
+  * Open the desktop app, select the device (add 192.168.4.1 by IP if needed).
+  * Open the "Wi-Fi" tab, scan, choose the network, enter the password, and
+    click "Save Wi-Fi and connect".
+
+  Wi-Fi changes are refused over the normal LAN. The device only accepts them
+  from its own hotspot. This is a security feature.
+
+5.5 If the device cannot connect
+
+  * Wrong Wi-Fi password: reconnect to the hotspot and enter it again.
+  * Router out of range: move the device closer.
+  * The device retries the last saved Wi-Fi every 30 seconds.
+  * The hotspot always works even when the internet Wi-Fi is down, so you can
+    always reconnect to fix the settings.
+  * Without internet Wi-Fi, the device cannot create a QR and the relay will
+    never run from a payment.
+
+5.6 Multiple devices
+
+  All devices use the same default hotspot name and password. Connect to one
+  device at a time. If you deploy many units, label each unit and configure it
+  individually while its hotspot is the only one nearby.
+
+  The hotspot name and password are firmware defaults, not settings in the
+  desktop app. To change them, edit DEFAULT_AP_SSID and DEFAULT_AP_PASS in
+  include/Config.h, then erase the flash and reflash (Section 4.4). Erasing
+  resets all other settings too.
+
+
+================================================================================
+6. INSTALLING AND USING THE DESKTOP ADMIN APP
+================================================================================
+
+6.1 Run the app
+
+  From the desktop_app folder:
+
+        python main.py
+
+  Or run the pre-built executable:
+
+        dist\SmartGatewayAdmin.exe
+
+  The app needs Python 3.9+ with tkinter if you run from source. No third-party
+  Python packages are required.
+
+6.2 App login (local to this PC)
+
+  On first run, the app asks you to create an admin account for the app itself:
+    * username,
+    * password (minimum 8 characters),
+    * confirm password.
+
+  The app stores only a salted PBKDF2-SHA256 hash in:
+
+        %APPDATA%\SmartGatewayAdmin\app_auth.json
+
+  This is the APP login. It is separate from the DEVICE login.
+
+  After five wrong app passwords, the app locks for 60 seconds.
+
+6.3 Find devices
+
+  * "Scan network" sends a UDP broadcast on port 4210. Devices reply with their
+    name, service state, IP, and port.
+  * "Add device by IP" connects directly. Use this when:
+        - the PC is on the device hotspot (use 192.168.4.1), or
+        - the PC and device are on different subnets, or
+        - the router blocks broadcast or client-to-client traffic.
+  * The device's admin API is on TCP port 8080. Discovery uses UDP 4210.
+    Allow both in Windows Firewall if needed.
+
+6.4 Device login
+
+  Select the device in the list. The app asks for the DEVICE admin account:
+
+        Username: admin
+        Password: admin123   (factory default)
+
+  This is not the app account. Each device has its own login.
+
+  * Login is challenge-response: the device sends a one-time nonce, the app
+    returns HMAC-SHA256(password, "user:nonce"). The password is never sent.
+  * After five failed device logins, the device refuses logins for 30 seconds.
+  * A device session expires after 15 minutes of inactivity.
+  * The app warns while the device still uses the factory password. Change it
+    in the "Device settings" tab. The device admin password must be 6 to 32
+    characters; the username must be 1 to 32 characters.
+
+6.5 Tabs
+
+  Overview
+    Live status, service enable/stop, cancel active payment, restart, relay
+    test, relay OFF, and the global Mode 2 checkbox.
+
+  Payment cards
+    Up to 10 amount cards. Each card is an amount plus a relay behaviour.
+    Add, update, delete, reorder, and save to the device.
+
+  Wi-Fi
+    Scan and set the internet Wi-Fi. Only works while the PC is on the device
+    hotspot.
+
+  Device settings
+    Device name, backend URL, backend device key, and device admin username and
+    password.
+
+  Transactions
+    The last 15 payments, newest first, with amount, relay seconds, and result.
+
+
+================================================================================
+7. CONNECTING THE DEVICE TO THE PAYMENT BACKEND
+================================================================================
+
+7.1 Default cloud backend
+
+  The firmware ships with:
+
+        Backend URL:  https://upirelay.up.railway.app
+        Device key:   sg_device_secret_key_123
+
+  If the project's cloud backend is deployed at that URL, leave these values.
+  The device key on the device must match DEVICE_API_KEY on the backend.
+
+7.2 Running your own backend
+
+  Requirements: Node.js 18 or newer (recommended).
+
+  From the backend folder:
+
+        npm install
+        copy .env.example .env
+
+  Edit .env:
+
+        PORT=3000
+        RAZORPAY_KEY_ID=rzp_live_xxxxxxxx
+        RAZORPAY_KEY_SECRET=xxxxxxxx
+        RAZORPAY_WEBHOOK_SECRET=xxxxxxxx
+        DEVICE_API_KEY=sg_device_secret_key_123
+        MOCK_MODE=false
+        MERCHANT_VPA=yourname@okaxis
+        MERCHANT_NAME=Your Business
+        QR_EXPIRY_SEC=300
+
+  Start it:
+
+        npm start
+
+  Health check:
+
+        http://localhost:3000/api/health
+
+  The response shows status "online" and whether mock mode is active.
+
+  For a device on the same LAN, set the device backend URL to:
+
+        http://<PC-LAN-IP>:3000
+
+  Example: http://192.168.1.50:3000
+
+  The ESP32 must be able to reach that IP. Allow Node.js / TCP 3000 through
+  Windows Firewall. Do not use "localhost" on the device: localhost means the
+  ESP32 itself.
+
+7.3 Mock mode vs live payments
+
+  Mock mode is active when:
+    * MOCK_MODE=true, or
+    * RAZORPAY_KEY_ID is empty or still contains the placeholder text.
+
+  In mock mode:
+    * The backend generates a simulated QR session.
+    * The device behaves normally: QR screen, polling, relay action.
+    * Open http://<PC-LAN-IP>:3000/test on a phone or PC, find the pending
+      session, and click "Mark Paid". The device sees "captured" and runs the
+      relay. This is the best way to test relay behaviour without money.
+    * MERCHANT_VPA should still be a real UPI ID if you want the QR to open in a
+      UPI app. A fake VPA is rejected by UPI apps.
+    * Mock mode does not prove that a real bank payment was verified. Use it for
+      setup and relay testing only.
+
+  Live mode:
+    * Use live Razorpay keys (rzp_live_...).
+    * Set MOCK_MODE=false.
+    * Configure the Razorpay webhook:
+          URL:    https://<your-backend-domain>/api/payment/webhook
+          Events: payment.captured, qr_code.credited
+          Secret: same value as RAZORPAY_WEBHOOK_SECRET
+    * The backend also polls Razorpay every 500 ms, so a missed webhook does not
+      usually block activation.
+
+  Razorpay TEST keys (rzp_test_...) produce a test QR with
+  pa=random@razorpay. Real UPI apps cannot pay that QR. For real money, use
+  live keys. The device prints a warning in the serial log if it sees a test QR.
+
+7.4 Set the backend on the device
+
+  In the desktop app:
+    1. Select the device and log in.
+    2. Open "Device settings".
+    3. Set "Backend URL".
+    4. Enter the "Backend device key" (leave blank to keep the current key).
+    5. Click "Save device settings".
+
+  Changes are applied without a reboot. The serial log prints:
+
+        [MAIN] Configuration applied (backend: ...)
+
+7.5 Quick backend test
+
+  1. Power the device and confirm the WIFI badge is green.
+  2. Select the cheapest card and press ENTER twice.
+  3. The screen should show "CONNECTING TO BANK..." and then a QR.
+  4. If you get "No Internet connection" or a server error, check:
+        - Wi-Fi connection,
+        - backend URL,
+        - device key,
+        - backend health endpoint,
+        - firewall.
+  5. In mock mode, open /test and click "Mark Paid".
+  6. The relay should run the configured action.
+
+
+================================================================================
+8. PAYMENT CARDS: AMOUNT + RELAY ACTION
+================================================================================
+
+8.1 What a card is
+
+  A payment card is one row on the device menu. It has:
+
+        Amount (Rs.)
+        Relay behaviour (one of three modes)
+        Timing fields for that behaviour
+
+  The customer selects the card with UP/DOWN, presses ENTER, confirms, and pays
+  that amount. After the payment is verified, the device runs the relay action
+  attached to that card.
+
+  The device supports up to 10 cards. The menu shows 3 cards at a time and
+  scrolls with UP/DOWN. The app's "Move up" and "Move down" buttons change the
+  order.
+
+8.2 The three relay behaviours
+
+  MODE 0 - TIMER
+    "Timer - ON for set seconds"
+    Relay ON once for the configured number of seconds, then OFF.
+    Use for: game time, ride time, a lamp or machine that runs continuously.
+
+  MODE 1 - PULSE MESSAGE
+    "Pulse - ON -> message -> wait -> home"
+    Relay ON for ON seconds, then OFF. The screen shows a custom message and a
+    countdown for WAIT seconds. Then the device returns to the menu.
+    Use for: one short activation followed by a message and a cooldown.
+
+  MODE 2 - PULSE COUNT
+    "Pulse count - ON/OFF x N"
+    Relay ON for ON seconds, OFF for OFF seconds, repeated N times. After the
+    last ON pulse the relay turns OFF and the sequence ends.
+    Use for: coin hoppers, augers, motors, or anything that needs repeated
+    nudges.
+
+8.3 Field reference and limits
+
+  Field              Used by              Range / limit
+  -----------------  -------------------  -------------------------------------
+  Amount (Rs.)       all modes            1 to 100000
+  ON seconds         all modes            1 to 86400 (24 hours)
+  Pulse count        Pulse count          1 to 200
+  OFF seconds        Pulse count          1 to 86400 (24 hours)
+  Wait seconds       Pulse message        1 to 86400 (24 hours)
+  Message            Pulse message        up to 31 characters
+
+  Notes:
+    * For Timer mode, only "Amount" and "ON seconds" are used. The app fills the
+      other fields with defaults.
+    * For Pulse message mode, "Pulse count" and "OFF seconds" are not used.
+    * For Pulse count mode, "Wait seconds" and "Message" are not used.
+    * In pulse modes, the "ON seconds" value is also stored as the card's
+      duration. The device menu shows "PLAY <ON seconds>", and the confirm and
+      QR screens show that same duration, not the total sequence time. For
+      example, a 5-pulse card with 2 s ON / 1 s OFF shows "PLAY 2s" on the menu,
+      but the full relay sequence is 14 seconds.
+    * Amounts should be unique. If two cards have the same amount, the first
+      matching card in the list is used. The app does not block duplicates.
+
+8.4 Add a card
+
+  In the desktop app:
+    1. Open the "Payment cards" tab.
+    2. Type the amount.
+    3. Choose the relay behaviour.
+    4. Fill the fields that apply to that behaviour.
+    5. Click "Add card".
+
+  To change an existing card:
+    1. Select it in the list.
+    2. Edit the fields.
+    3. Click "Update selected".
+
+  To remove a card:
+    1. Select it.
+    2. Click "Delete selected".
+
+  To reorder:
+    1. Select the card.
+    2. Click "Move up" or "Move down".
+
+8.5 Save to the device
+
+  Editing the list in the app does not change the device until you click:
+
+        "Save cards to device"
+
+  The device replies and the app shows "Payment cards saved to the device."
+  The new cards appear on the device menu immediately. No reboot is needed.
+
+  If you save with no cards, the app asks for confirmation. The device then
+  shows "NO GAME CARDS" and refuses payments until you add a card.
+
+  If the device is busy with a payment or relay action, finish or stop it before
+  saving. Avoid editing cards while a QR is on screen: the device resolves the
+  relay behaviour by amount when the payment is captured, so a mid-payment edit
+  can change the action that runs.
+
+8.6 Factory-default cards
+
+        Rs. 1   -> Timer, 10 seconds
+        Rs. 5   -> Timer, 60 seconds
+        Rs. 10  -> Timer, 180 seconds
+
+  Replace these with your real prices and times.
+
+
+================================================================================
+9. RELAY BEHAVIOUR IN DETAIL
+================================================================================
+
+9.1 What "relay ON" and "relay OFF" mean
+
+  Relay ON:
+    * The ESP32 drives GPIO 26 HIGH (for the default active-high module).
+    * The relay coil is energized.
+    * COM-NO closes.
+    * The load connected through COM-NO receives power.
+
+  Relay OFF:
+    * The ESP32 drives GPIO 26 LOW.
+    * The relay coil is de-energized.
+    * COM-NO opens.
+    * The load is unpowered.
+
+  The firmware always forces the relay OFF:
+    * at boot, before anything else,
+    * when a sequence finishes,
+    * when a payment fails or expires,
+    * when the service is stopped,
+    * when the admin presses "Relay OFF now",
+    * when the device restarts.
+
+  The firmware turns the relay OFF at every normal end and every handled error.
+  A firmware hang or a hardware fault could still leave it ON, so provide an
+  external power switch or emergency stop for the load. If the relay stays ON
+  after a normal sequence, suspect an active-low module, welded contacts, or a
+  wiring mistake.
+
+9.2 TIMER mode
+
+  Configuration:
+        ON seconds = D
+
+  What happens:
+    1. Payment is captured.
+    2. Relay turns ON immediately.
+    3. Relay stays ON for D seconds (within a few milliseconds of loop timing).
+    4. Relay turns OFF.
+    5. The screen shows "GAME OVER" for about 1.2 seconds.
+    6. The device returns to the card menu.
+
+  Relay timeline:
+        time 0            time D
+        |---- RELAY ON ----|
+                          |-- relay OFF, GAME OVER, menu --|
+
+  Total relay ON time: D seconds.
+  Total sequence time: D seconds plus about 1.2 seconds of screen message.
+
+  Screen during the run:
+        "GAME STARTED! HAVE FUN"
+        "PAYMENT VERIFIED"
+        "Rs.X COIN INSERTED"
+        "GAME ON: Xs"          (counts down every second)
+        "PLAY TIME: ..."
+        "CONTROLS ENERGIZED"
+
+  At the end:
+        "GAME OVER" then the menu.
+
+  Example:
+        D = 120 seconds.
+        Payment at 0:00 -> relay ON.
+        0:01 to 1:59 -> relay stays ON, screen counts down.
+        2:00 -> relay OFF, "GAME OVER", menu after about 1.2 s.
+
+9.3 PULSE MESSAGE mode
+
+  Configuration:
+        ON seconds   = A
+        Wait seconds = W
+        Message      = M  (up to 31 characters)
+
+  What happens:
+    1. Payment is captured.
+    2. Relay turns ON for A seconds.
+    3. Relay turns OFF.
+    4. The screen shows "PLAY ENDED", the message M, and
+       "Returning home in Xs" for W seconds.
+    5. The relay stays OFF during the whole wait.
+    6. The device shows "BEST OF LUCK" with the message for about 1.2 seconds.
+    7. The device returns to the card menu.
+
+  Relay timeline:
+        time 0      time A          time A+W
+        |-- RELAY ON --|-- RELAY OFF, message, countdown --|
+                       |                                   |
+                       wait starts                         menu
+
+  Total relay ON time: A seconds.
+  Total sequence time: A + W seconds, plus about 1.2 seconds of closing message.
+
+  Screen during the wait:
+        "PLAY ENDED"
+        the configured message (for example "Best of luck for the game")
+        "Returning home in Xs"
+        "RELAY OFF"
+        "AUTO RETURN TO MENU"
+
+  Example:
+        A = 3 seconds, W = 60 seconds, M = "Best of luck for the game".
+        0:00 -> relay ON.
+        0:03 -> relay OFF; wait screen appears.
+        0:03 to 1:03 -> relay OFF, message and countdown.
+        1:03 -> "BEST OF LUCK" message for about 1.2 s, then menu.
+
+  Important:
+    * The message is shown during the WAIT, not while the relay is ON.
+    * The relay is already OFF during the wait. This is a deliberate cooldown
+      period, not game time.
+    * If you press "Relay OFF now" during the wait, the wait is cancelled and
+      the device returns to the menu immediately.
+
+9.4 PULSE COUNT mode
+
+  Configuration:
+        Pulse count = N
+        ON seconds  = A
+        OFF seconds = B
+
+  What happens:
+    1. Payment is captured.
+    2. Relay ON for A seconds (pulse 1).
+    3. Relay OFF for B seconds.
+    4. Relay ON for A seconds (pulse 2).
+    5. Relay OFF for B seconds.
+    6. ... repeat until N pulses are completed.
+    7. After the last ON pulse, relay turns OFF and the sequence ends.
+       There is NO extra OFF delay after the last pulse.
+    8. The screen shows "GAME OVER" for about 1.2 seconds, then the menu.
+
+  Relay timeline:
+        pulse 1     pulse 2     pulse 3          pulse N
+        ON  OFF     ON  OFF     ON  OFF          ON
+        |A| |B|     |A| |B|     |A| |B|   ...    |A|
+        ^                                            ^
+        start                                        end: relay OFF
+
+  Total relay ON time: N x A seconds.
+  Total sequence time: N x A + (N - 1) x B seconds.
+  There are N - 1 OFF gaps, because there is no gap after the final pulse.
+
+  Screen during the run:
+        "PULSE PLAY ACTIVE"
+        "PULSE i of n"
+        "ON: Xs" or "OFF: Xs"
+        "RELAY PULSING"
+        "AUTO OFF WHEN DONE"
+
+  Example:
+        N = 5, A = 2 seconds, B = 1 second.
+        Pulse 1: 0:00-0:02 ON
+        Gap:     0:02-0:03 OFF
+        Pulse 2: 0:03-0:05 ON
+        Gap:     0:05-0:06 OFF
+        Pulse 3: 0:06-0:08 ON
+        Gap:     0:08-0:09 OFF
+        Pulse 4: 0:09-0:11 ON
+        Gap:     0:11-0:12 OFF
+        Pulse 5: 0:12-0:14 ON
+        0:14 -> relay OFF, "GAME OVER", menu after about 1.2 s.
+        Total = 14 seconds, not 15.
+
+  If you press "Relay OFF now" during an OFF gap, the whole sequence is
+  cancelled and the relay stays OFF.
+
+9.5 MODE 2 (global 5-second override)
+
+  Location: Overview tab -> "2nd mode: 5 s relay + 'enjoy the game' (device only)"
+
+  What it does:
+    * When Mode 2 is ON, EVERY successful payment uses a fixed 5-second relay
+      ON time.
+    * It overrides the per-card relay behaviour completely:
+        - Timer cards become 5 s.
+        - Pulse message cards become 5 s.
+        - Pulse count cards become 5 s.
+    * The card amount is still charged. The QR is still created for the card's
+      amount. Only the relay behaviour is overridden.
+    * The QR screen still shows the card's configured time, but the relay runs
+      for 5 seconds. The Mode 2 success screen makes the real run time clear.
+    * The device screen shows:
+        "MODE 2 - 5S PLAY"
+        "ENJOY THE GAME"
+        "ENJOY THE GAME: Xs"
+        "RELAY ON FOR 5s"
+        "AUTO OFF WHEN TIME ENDS"
+      At the end: "ENJOY YOUR GAME", then the menu.
+    * The transaction log records 5 seconds.
+
+  Relay timeline:
+        0:00        0:05
+        |-- RELAY ON --|-- relay OFF, ENJOY YOUR GAME, menu --|
+
+  When to use:
+    * A temporary promotion where every payment gives the same short run.
+    * Testing the relay and payment flow without waiting for long card times.
+    * A "demo mode" for a trade show.
+
+  Warning:
+    * Mode 2 is global for the device, not per card.
+    * Turn it OFF when you want the real per-card behaviours back.
+    * It does not change the amount, only the relay action.
+
+9.6 RELAY TEST (admin, no payment)
+
+  Location: Overview tab -> "Relay test" -> seconds -> "Test relay".
+
+  What it does:
+    1. The admin enters a number of seconds (1 to 60).
+    2. The device must be idle: no active payment, no relay running.
+    3. The service must be enabled.
+    4. The relay turns ON for the entered number of seconds.
+    5. The screen shows "RELAY TEST" and "ON for X s".
+    6. The relay turns OFF and the device returns to the menu.
+
+  Relay timeline:
+        0:00              N seconds
+        |---- RELAY ON ----|-- relay OFF, menu --|
+
+  Notes:
+    * No QR is created.
+    * No money is involved.
+    * No transaction is logged.
+    * The test is refused if a payment is active or the relay is already ON.
+    * The test is limited to 60 seconds, so it cannot reproduce a longer card
+      time. Use it to confirm wiring and load operation, not as a full game run.
+    * Use this to confirm wiring, relay module logic, and load operation before
+      going live.
+
+  Example:
+        Enter 5 and click "Test relay".
+        The relay clicks ON for 5 seconds, then OFF, then the menu returns.
+
+9.7 RELAY OFF NOW (emergency stop)
+
+  Location: Overview tab -> "Relay OFF now".
+
+  What it does:
+    * If the relay sequence is running, it stops immediately:
+        - the relay is de-energized,
+        - the current phase (ON, OFF gap, or message wait) is cancelled,
+        - the payment session is cleared,
+        - the device returns to the menu.
+    * If the relay is already OFF, the command is accepted but does nothing.
+
+  When to use:
+    * A game is stuck or running too long.
+    * A motor or load is behaving dangerously.
+    * A customer complains and you want to stop the current run.
+    * You need to cancel a pulse-message wait period.
+
+  Relay timeline:
+        normal:  |---- RELAY ON ----|---- OFF gap ----|---- ON ----|
+        stop:    |---- RELAY ON --X
+                                 relay OFF immediately, menu
+
+  Important:
+    * This works during Timer ON, Pulse count ON, Pulse count OFF gap, and
+      Pulse message wait.
+    * It does NOT cancel a QR that is waiting for payment. The relay is already
+      OFF during a QR. To cancel a QR, use "Cancel active payment" or press
+      LEFT/ENTER on the device.
+    * It does not refund a captured payment.
+
+9.8 STOP SERVICE
+
+  Location: Overview tab -> "Stop service".
+
+  What it does:
+    * Sets the service to STOPPED and saves it in NVS.
+    * Refuses all new payments and all relay tests.
+    * If a QR is on screen, the device stops the local payment session.
+    * If the relay is running, it is switched OFF immediately and the sequence
+      is cancelled.
+    * The device shows "SERVICE STOPPED / Stopped by admin" for 3 seconds.
+    * The menu header shows a red STOP badge and the footer shows "PAY OFF".
+    * Pressing ENTER on a card shows "SERVICE STOPPED / Payments are disabled
+      by admin".
+    * The state survives a reboot. You must click "Enable service" to allow
+      payments again.
+
+  Relay timeline:
+        normal:  |---- RELAY ON ----|
+        stop:    |---- RELAY ON --X
+                                 relay OFF, service STOPPED, menu
+
+  Important:
+    * If a QR is live, stopping the service stops the device from honouring it,
+      but the QR may remain payable at the bank until it expires. Best practice:
+      use "Cancel active payment" first to close the QR at the bank, then stop
+      the service.
+    * The device hotspot and admin API stay available while the service is
+      stopped, so you can re-enable it remotely.
+
+  To resume:
+    * Click "Enable service". The device shows "SERVICE ENABLED / Ready for
+      payments" for 2 seconds.
+    * The relay remains OFF until the next verified payment or test.
+
+9.9 CANCEL ACTIVE PAYMENT
+
+  Location: Overview tab -> "Cancel active payment", or on the device press
+  LEFT or ENTER while the QR screen is shown.
+
+  What it does:
+    * Cancels the QR payment session.
+    * The device returns to the menu.
+    * The relay was never ON, because it only turns ON after a captured payment.
+    * The app asks the backend to close the QR at Razorpay in the background.
+
+  When to use:
+    * The customer changed their mind before paying.
+    * The wrong card was selected.
+    * The QR is not scanning and you want to start again.
+
+  What it does NOT do:
+    * It does not stop a relay that is already running. Once the payment is
+      captured and the relay is ON, use "Relay OFF now" or "Stop service".
+    * It does not refund a payment that was already captured.
+
+9.10 FAILED, EXPIRED, CANCELLED, AND DUPLICATE PAYMENTS
+
+  The relay stays OFF in all of these cases:
+
+  QR expires:
+    * The QR is valid for 300 seconds (5 minutes).
+    * The screen counts down; the timer turns orange at 60 seconds and red at
+      30 seconds.
+    * At 0, the device shows "GAME CANCELLED / Payment Expired" for 3 seconds,
+      then returns to the menu.
+    * Relay: OFF. No transaction is logged.
+
+  Backend reports "expired":
+    * Same as above: "GAME CANCELLED / Session Expired", relay OFF, menu.
+
+  User cancels:
+    * LEFT or ENTER on the QR screen, or "Cancel active payment" in the app.
+    * Relay: OFF.
+
+  Duplicate payment ID:
+    * The device checks the payment ID against its recent transaction history.
+    * If the same payment ID was already honoured, it shows
+      "GAME CANCELLED / Duplicate Token" for 3 seconds.
+    * Relay: OFF. This prevents replay attacks.
+
+  No internet / backend unreachable:
+    * QR creation fails. The device shows the error for 3 seconds.
+    * Relay: OFF.
+
+  Service stopped while the QR request was in flight:
+    * The device shows "GAME CANCELLED / Service stopped".
+    * Relay: OFF.
+
+  Important: the relay is only energized after a payment is captured AND the
+  payment ID is not a duplicate AND the service is enabled.
+
+9.11 BOOT, RESTART, AND POWER LOSS
+
+  At boot:
+    * The very first relay action is forceOff().
+    * GPIO 26 is driven LOW for an active-high module.
+    * The relay is OFF before the display, Wi-Fi, or payment code starts.
+    * The 10 k pull-down resistor keeps it OFF while the ESP32 is still booting.
+
+  Admin restart:
+    * "Restart device" reboots the ESP32.
+    * The relay turns OFF during the reboot and stays OFF after boot.
+    * Any active payment session is lost. A QR that was already paid may still
+      be captured at the bank, but the device will not run the relay because it
+      lost the session. Check the Razorpay dashboard and handle that payment
+      manually.
+
+  Power loss:
+    * The relay coil loses power and the relay releases (for a module powered
+      from the same 5 V supply).
+    * After power returns, the device boots with the relay OFF.
+    * If the relay module has a separate always-on supply, the 10 k pull-down on
+      GPIO 26 keeps the input LOW and the relay OFF.
+
+  Brownouts:
+    * A weak 5 V supply can cause random resets and relay chatter. Use a 5 V 2 A
+      supply and short, thick power wires.
+
+9.12 RELAY ACTION SUMMARY TABLE
+
+  Action                 Relay behaviour                  Typical use
+  ---------------------  -------------------------------  -------------------
+  Timer                  ON once for D seconds            Game time
+  Pulse message          ON A s, OFF, wait W s            Short activation +
+                                                          message/cooldown
+  Pulse count            ON A s / OFF B s, N times        Repeated nudges
+  Mode 2                 ON for fixed 5 s                 Demo / promotion
+  Relay test             ON for N s (1-60)                Wiring test
+  Relay OFF now          Immediate OFF, cancel sequence   Emergency stop
+  Stop service           Immediate OFF, no new payments   Closing time
+  Cancel payment         Relay never ON; cancel QR        Customer cancels
+  QR expired             Relay never ON                   No payment
+  Duplicate token        Relay never ON                   Replay protection
+  Boot / restart         Relay OFF                        Fail-safe
+  Power loss             Relay OFF                        Fail-safe
+
+9.13 WHAT THE SCREEN SHOWS DURING EACH ACTION
+
+  Timer:
+        "GAME STARTED! HAVE FUN"
+        "GAME ON: 120s" -> ... -> "GAME ON: 1s"
+        "GAME OVER"
+
+  Pulse message:
+        "GAME ON: 3s" -> "PLAY ENDED"
+        "Best of luck for the game"
+        "Returning home in 60s" -> ... -> "Returning home in 1s"
+        "RELAY OFF"
+        "BEST OF LUCK"
+
+  Pulse count:
+        "PULSE PLAY ACTIVE"
+        "PULSE 1 of 5", "ON: 2s"
+        "PULSE 1 of 5", "OFF: 1s"
+        "PULSE 2 of 5", "ON: 2s"
+        ...
+        "PULSE 5 of 5", "ON: 2s"
+        "GAME OVER"
+
+  Mode 2:
+        "MODE 2 - 5S PLAY"
+        "ENJOY THE GAME"
+        "ENJOY THE GAME: 5s" -> ... -> "ENJOY THE GAME: 1s"
+        "ENJOY YOUR GAME"
+
+  Relay test:
+        "RELAY TEST"
+        "ON for 5s" -> ... -> "ON for 1s"
+        then the menu.
+
+  Service stopped:
+        "SERVICE STOPPED"
+        "Stopped by admin"
+
+  Payment failed:
+        "GAME CANCELLED"
+        "Payment Expired" / "Session Expired" / "Duplicate Token" /
+        "Service stopped" / backend error
+
+  The footer always shows the available buttons. During a relay run, the device
+  buttons are locked; only the admin app can stop the relay.
+
+
+================================================================================
+10. WORKED RELAY EXAMPLES WITH TIMELINES
+================================================================================
+
+10.1 EXAMPLE 1 - TIMER: Rs. 20 for 2 minutes of game time
+
+  Card:
+        Amount:       Rs. 20
+        Behaviour:    Timer
+        ON seconds:   120
+
+  Payment:
+        Customer selects Rs. 20, presses ENTER, confirms, scans the QR, pays.
+
+  Timeline:
+        0:00.0   Payment captured at the bank. The device sees it on the next
+                 status poll (about 0.6 s). Relay ON. Screen: GAME ON: 120s.
+        0:01     GAME ON: 119s
+        ...
+        1:59     GAME ON: 1s
+        2:00     Relay OFF. Screen: GAME OVER.
+        2:01.2   Menu returns.
+
+  Relay state:
+        0:00 to 2:00  ON
+        2:00 onward   OFF
+
+  Load result:
+        The game receives power for the full 2 minutes. If the customer stops
+        playing early, the relay still runs to 2:00; use "Relay OFF now" to cut
+        it short.
+
+10.2 EXAMPLE 2 - PULSE MESSAGE: Rs. 10, 3 s ON, 60 s wait
+
+  Card:
+        Amount:       Rs. 10
+        Behaviour:    Pulse - ON -> message -> wait -> home
+        ON seconds:   3
+        Wait seconds: 60
+        Message:      "Best of luck for the game"
+
+  Timeline:
+        0:00.0   Payment captured. Relay ON. Screen: GAME ON: 3s.
+        0:03.0   Relay OFF. Screen changes to PLAY ENDED.
+                 Message: "Best of luck for the game"
+                 "Returning home in 60s"
+        0:04     Returning home in 59s
+        ...
+        1:02     Returning home in 1s
+        1:03.0   Wait done. Screen: BEST OF LUCK with the message.
+        1:04.2   Menu returns.
+
+  Relay state:
+        0:00 to 0:03  ON
+        0:03 onward   OFF
+
+  Load result:
+        The load gets one 3-second activation. The 60-second wait is a cooldown
+        and message period; the load is OFF. This is useful for a "one shot"
+        effect followed by a thank-you / good-luck message.
+
+  Emergency stop:
+        If the admin presses "Relay OFF now" at 0:30, the wait is cancelled and
+        the menu returns immediately. The relay is already OFF.
+
+10.3 EXAMPLE 3 - PULSE COUNT: Rs. 50, 5 pulses of 2 s ON / 1 s OFF
+
+  Card:
+        Amount:       Rs. 50
+        Behaviour:    Pulse count - ON/OFF x N
+        Pulse count:  5
+        ON seconds:   2
+        OFF seconds:  1
+
+  Timeline:
+        Pulse 1:  0:00 - 0:02  ON    (screen: PULSE 1 of 5, ON: 2s)
+        Gap:      0:02 - 0:03  OFF   (screen: PULSE 1 of 5, OFF: 1s)
+        Pulse 2:  0:03 - 0:05  ON    (screen: PULSE 2 of 5, ON: 2s)
+        Gap:      0:05 - 0:06  OFF   (screen: PULSE 2 of 5, OFF: 1s)
+        Pulse 3:  0:06 - 0:08  ON    (screen: PULSE 3 of 5, ON: 2s)
+        Gap:      0:08 - 0:09  OFF   (screen: PULSE 3 of 5, OFF: 1s)
+        Pulse 4:  0:09 - 0:11  ON    (screen: PULSE 4 of 5, ON: 2s)
+        Gap:      0:11 - 0:12  OFF   (screen: PULSE 4 of 5, OFF: 1s)
+        Pulse 5:  0:12 - 0:14  ON    (screen: PULSE 5 of 5, ON: 2s)
+        0:14      Relay OFF. Screen: GAME OVER.
+        0:15.2    Menu returns.
+
+  Relay state:
+        0:00-0:02  ON
+        0:02-0:03  OFF
+        0:03-0:05  ON
+        0:05-0:06  OFF
+        0:06-0:08  ON
+        0:08-0:09  OFF
+        0:09-0:11  ON
+        0:11-0:12  OFF
+        0:12-0:14  ON
+        0:14+      OFF
+
+  Total:
+        5 pulses x 2 s ON = 10 s ON
+        4 gaps x 1 s OFF = 4 s OFF
+        Total sequence = 14 s
+
+  Why not 15 s?
+        There is no OFF gap after the fifth pulse. The sequence ends as soon as
+        the fifth ON pulse finishes.
+
+  Emergency stop:
+        If the admin presses "Relay OFF now" at 0:10 (during pulse 4 ON), the
+        relay opens immediately, pulses 4 and 5 are cancelled, and the menu
+        returns.
+
+10.4 EXAMPLE 4 - MODE 2: fixed 5 s for every payment
+
+  Device:
+        Mode 2 checkbox: ON
+
+  Card:
+        Amount:       Rs. 20
+        Behaviour:    Timer
+        ON seconds:   120
+
+  Payment:
+        Customer pays Rs. 20.
+
+  Timeline:
+        0:00.0   Payment captured. Relay ON.
+                 Screen: MODE 2 - 5S PLAY / ENJOY THE GAME
+        0:01     ENJOY THE GAME: 4s
+        0:02     ENJOY THE GAME: 3s
+        0:03     ENJOY THE GAME: 2s
+        0:04     ENJOY THE GAME: 1s
+        0:05.0   Relay OFF. Screen: ENJOY YOUR GAME.
+        0:06.2   Menu returns.
+
+  Relay state:
+        0:00 to 0:05  ON
+        0:05 onward   OFF
+
+  Result:
+        The customer pays Rs. 20 but gets only 5 seconds, not 120 seconds.
+        This is intentional: Mode 2 is a global override. Turn it OFF before
+        normal operation.
+
+10.5 EXAMPLE 5 - RELAY TEST: 5 seconds from the admin app
+
+  Setup:
+        Service: ENABLED
+        Device:  idle (no QR, no relay)
+
+  Action:
+        Overview -> "Run relay for (seconds)" -> 5 -> "Test relay"
+
+  Timeline:
+        0:00   Relay ON. Screen: RELAY TEST / ON for 5s.
+        0:01   ON for 4s
+        0:02   ON for 3s
+        0:03   ON for 2s
+        0:04   ON for 1s
+        0:05   Relay OFF. Menu returns after about 1.2 s.
+
+  Result:
+        No QR, no payment, no transaction. The load runs for 5 seconds. Use this
+        to verify the relay clicks and the load turns on.
+
+  If it fails:
+        "Service is stopped. Enable it first." -> enable the service.
+        "Relay is busy with a payment" -> wait or stop the payment.
+        "Relay busy" -> the device is not in the READY state.
+
+10.6 EXAMPLE 6 - EMERGENCY STOP during a 120 s timer
+
+  Card:
+        Amount:       Rs. 20
+        Behaviour:    Timer
+        ON seconds:   120
+
+  Timeline:
+        0:00   Payment captured. Relay ON.
+        0:40   Admin clicks "Relay OFF now".
+        0:40   Relay OFF immediately. The remaining 80 s are cancelled.
+        0:40   Payment session cleared. Menu returns.
+
+  Relay state:
+        0:00 to 0:40  ON
+        0:40 onward   OFF
+
+  Result:
+        The game stops early. The payment is not refunded automatically. If a
+        refund is needed, process it in the Razorpay dashboard or your POS.
+
+10.7 EXAMPLE 7 - EXPIRED QR: no payment, no relay
+
+  Card:
+        Amount:       Rs. 10
+        Behaviour:    Timer
+        ON seconds:   180
+
+  Timeline:
+        0:00   QR shown. Screen: SCAN TO PLAY: Rs.10, TIME LEFT 05:00.
+        0:30   TIME LEFT 04:30.
+        4:00   TIME LEFT 01:00 (orange).
+        4:30   TIME LEFT 00:30 (red).
+        5:00   QR expires. Screen: GAME CANCELLED / Payment Expired.
+        5:03   Menu returns.
+
+  Relay state:
+        OFF for the entire sequence. The relay never energizes.
+
+  Result:
+        The customer did not pay, so the game does not run. No transaction is
+        logged. Start a new payment if the customer still wants to play.
+
+10.8 EXAMPLE 8 - MULTI-CARD MENU
+
+  Cards in the app, in this order:
+        1. Rs. 10  -> Timer, 60 s
+        2. Rs. 20  -> Timer, 120 s
+        3. Rs. 50  -> Pulse count, 5 x (2 s ON / 1 s OFF)
+        4. Rs. 100 -> Pulse message, 3 s ON, 60 s wait,
+                      "Best of luck for the game"
+
+  Device menu shows 3 cards at a time:
+        Rs. 10   PLAY 1 MIN
+        Rs. 20   PLAY 2 MIN
+        Rs. 50   PLAY 2s        <- pulse count shows ON seconds, not total
+        (scroll down for Rs. 100)
+
+  Customer selects Rs. 50 and pays:
+        Relay runs 5 pulses: 14 seconds total.
+        The menu label said PLAY 2s because that is the ON seconds stored for
+        the card. The pulse screen shows the real progress.
+
+  Customer selects Rs. 100 and pays:
+        Relay ON for 3 seconds, then OFF for 60 seconds while the message is
+        shown, then the menu.
+
+  This is why you should label prices clearly and train staff on the difference
+  between the menu label and the full pulse sequence.
+
+
+================================================================================
+11. DAILY OPERATION
+================================================================================
+
+11.1 Start of day
+
+  1. Power the device.
+  2. Confirm the relay is OFF (no click, load off).
+  3. Confirm the TFT header shows WIFI (green). If it shows OFF, check the
+     internet Wi-Fi.
+  4. Confirm the service badge shows ON (green). If it shows STOP, enable the
+     service from the desktop app.
+  5. Open the desktop app, select the device, and check the Overview:
+        - Service: ENABLED
+        - Relay: OFF
+        - Payment in progress: No
+  6. Run a short relay test (for example 3 seconds) and confirm the load turns
+     on and off.
+  7. Optionally make a small real or mock payment to test the full flow.
+
+11.2 Customer payment
+
+  1. Customer selects the amount with UP/DOWN.
+  2. Press ENTER. The confirm screen shows the amount and game time.
+  3. Press ENTER again. The device contacts the backend and shows a QR.
+  4. Customer scans with any UPI app and pays.
+  5. The device polls the backend every 600 ms. On capture, it starts the relay
+     action for that card.
+  6. The screen shows the countdown or pulse progress.
+  7. The relay turns OFF automatically at the end. The device returns to the
+     menu.
+
+  If the customer does not pay:
+    * The QR expires after 5 minutes.
+    * The relay never turns ON.
+    * Start a new payment.
+
+  If the customer pays but the relay does not start:
+    * Wait a few seconds; the backend may still be confirming.
+    * Check the Transactions tab for the payment.
+    * Check the device status in the app.
+    * Do not ask the customer to pay again until you confirm the first payment
+      was not captured.
+    * If the payment was captured but the relay failed, use "Relay test" (up to
+      60 seconds) or another suitable make-good, and note the transaction.
+
+11.3 End of day
+
+  1. Click "Stop service" if you do not want payments while closed.
+  2. Confirm the relay is OFF.
+  3. Optionally power off the device.
+  4. The service state is saved; it stays STOPPED after reboot until you enable
+     it again.
+
+11.4 Changing prices or relay times
+
+  1. Open "Payment cards".
+  2. Select the card, edit the amount and/or behaviour fields.
+  3. Click "Update selected".
+  4. Click "Save cards to device".
+  5. Test the card with a relay test or a mock payment.
+  6. If you change a card amount, update your price list and train staff.
+
+11.5 Viewing transactions
+
+  The Transactions tab shows the last 15 records, newest first:
+        Uptime (s), QR ID, Payment ID, Amount, Relay (s), Result
+
+  Notes:
+    * "Relay (s)" is the configured relay duration for the card, or 5 for
+      Mode 2. For pulse count, it is the ON seconds, not the total sequence
+      time. Use the timeline in Section 9.4 to calculate the full time.
+    * The uptime is seconds since the device booted, not a clock time.
+    * The list is a ring buffer: after 15 records, the oldest is dropped.
+    * Relay tests are not logged as transactions.
+
+11.6 Security routine
+
+  * Change the device admin password from admin/admin123.
+  * Change the backend device key from the default and set the same value on
+    the backend.
+  * Keep the admin API (TCP 8080) on a trusted LAN. Do not port-forward it to
+    the internet.
+  * Change the hotspot name and password before deploying in a public area.
+    They are firmware defaults: edit DEFAULT_AP_SSID and DEFAULT_AP_PASS in
+    include/Config.h, erase the flash, and reflash (Section 4.4).
+  * Use HTTPS for a remote backend. The default Railway URL is HTTPS.
+  * The firmware encrypts https:// traffic but does not pin or validate the
+    server certificate. Use a backend you control and a trusted network.
+  * Review transactions for duplicate or unexpected payments.
+
+
+================================================================================
+12. TROUBLESHOOTING
+================================================================================
+
+12.1 Display and boot
+
+  Symptom: White screen, no image.
+  Cause:   Display wiring, backlight, or wrong driver.
+  Fix:     Check 3.3 V and GND. Check SPI pins. Confirm the panel is ST7789 or
+           ILI9341 and rebuild with the matching driver. Check the serial log
+           for the detected controller and any driver warning.
+
+  Symptom: Image shifted, mirrored, or wrong colours.
+  Cause:   Wrong driver or rotation.
+  Fix:     Change ST7789/ILI9341 build flags. The default rotation is landscape
+           (1). If colours are swapped, check TFT_RGB_ORDER in platformio.ini.
+
+  Symptom: Device reboots randomly.
+  Cause:   Weak 5 V supply, long wires, or brownout.
+  Fix:     Use a 5 V 2 A supply, shorter/thicker wires, add a 470-1000 uF
+           capacitor near the ESP32.
+
+  Symptom: Relay clicks once at power-up.
+  Cause:   GPIO 26 floats before the firmware runs, or an active-low module.
+  Fix:     Add a 10 k pull-down from GPIO 26 to GND. Confirm the module is
+           active HIGH.
+
+12.2 Buttons
+
+  Symptom: Buttons do nothing.
+  Cause:   Wired to 3.3 V instead of GND, wrong pin, or a stuck button.
+  Fix:     Wire each button between the GPIO and GND. The serial log shows each
+           button's idle level; it should be HIGH (ok). A LOW idle means a short
+           or wrong wiring.
+
+  Symptom: One button triggers repeatedly.
+  Cause:   Noise, long wire, or a faulty button.
+  Fix:     Shorten the wire, add a 100 nF capacitor from the pin to GND, replace
+           the button.
+
+12.3 Relay
+
+  Symptom: Relay never clicks.
+  Cause:   Service stopped, no card, no payment, wrong pin, wrong module logic,
+           or a dead module.
+  Fix:     Enable the service. Run "Test relay". Check GPIO 26 with a meter.
+           Confirm the module is active HIGH and powered from 5 V with common
+           ground. Try another module.
+
+  Symptom: Relay is ON when the software says OFF.
+  Cause:   Active-low relay module.
+  Fix:     Use an active-high module, add an inverter, or change
+           DEFAULT_RELAY_ACTIVE_HIGH to false, erase flash, and reflash.
+
+  Symptom: Relay stays ON after the sequence.
+  Cause:   Welded contacts, active-low logic, or a running sequence.
+  Fix:     Press "Relay OFF now". If it stays ON, remove power and replace the
+           module. Check the load current against the relay rating.
+
+  Symptom: Relay chatters.
+  Cause:   Weak supply, noisy input, or a load that draws too much.
+  Fix:     Use a stronger supply, add the pull-down, add a snubber/flyback, and
+           use a contactor for large loads.
+
+  Symptom: Relay test says "Relay busy".
+  Cause:   A payment or relay sequence is still active.
+  Fix:     Wait for it to finish, press "Relay OFF now", or stop the service.
+
+12.4 Network and discovery
+
+  Symptom: Device not found by "Scan network".
+  Cause:   Different subnet, router AP isolation, firewall, or UDP blocked.
+  Fix:     Use "Add device by IP". Put the PC and device on the same LAN. Allow
+           UDP 4210 and TCP 8080 in Windows Firewall. Disable AP isolation on
+           the router.
+
+  Symptom: Cannot log in to the device.
+  Cause:   Wrong device password, or 5 failed attempts locked it.
+  Fix:     Wait 30 seconds. Use the DEVICE admin account, not the app account.
+           If the password is lost, erase the flash to restore admin/admin123
+           (this also erases all settings).
+
+  Symptom: Wi-Fi save is refused.
+  Cause:   The PC is not on the device hotspot.
+  Fix:     Connect to SmartGateway-Setup and try again. LAN changes are blocked
+           by design.
+
+  Symptom: Device shows WIFI but no QR.
+  Cause:   Backend unreachable, wrong URL, wrong device key, or DNS failure.
+  Fix:     Check the backend health URL from a PC. Confirm the device URL and
+           key. Check the serial log for HTTP errors.
+
+12.5 Payments
+
+  Symptom: QR is created but the payment is never detected.
+  Cause:   Webhook not configured, wrong webhook secret, test-mode QR, or the
+           backend cannot reach Razorpay.
+  Fix:     Check backend logs. Confirm the webhook URL and events. Use live keys
+           for real UPI apps. Confirm the backend poller is running.
+
+  Symptom: Payment detected but the relay does not run.
+  Cause:   Service stopped, duplicate payment ID, or the device is in an error
+           state.
+  Fix:     Check the device status. Enable the service. Check the Transactions
+           tab. Restart the device if it is stuck.
+
+  Symptom: Customer paid but the amount is wrong.
+  Cause:   Wrong card selected, or duplicate card amounts.
+  Fix:     Refund or adjust manually. Make card amounts unique. Train staff to
+           confirm the amount on the confirm screen.
+
+  Symptom: Card changes do not appear on the device.
+  Cause:   The app list was edited but not saved.
+  Fix:     Click "Save cards to device". The device applies changes without a
+           reboot.
+
+  Symptom: Mode 2 gives only 5 seconds for every card.
+  Cause:   Mode 2 is enabled.
+  Fix:     Uncheck "2nd mode" in the Overview tab.
+
+12.6 Error messages on the device
+
+  "No Internet connection" -> connect the device to Wi-Fi.
+  "HTTP init failed" -> backend URL or network problem.
+  "Server HTTP ..." -> backend rejected the request; check the device key.
+  "JSON parse error" -> backend returned non-JSON; check the URL.
+  "Backend returned no valid UPI payload" -> backend/QR problem; check logs.
+  "Payment Expired" -> the customer did not pay within 5 minutes.
+  "Session Expired" -> the backend expired the session.
+  "Duplicate Token" -> the same payment ID was already honoured; no relay.
+  "Service stopped" -> the admin stopped the service during the QR request.
+  "Relay busy" -> a payment or relay sequence is already running.
+
+
+================================================================================
+13. QUICK REFERENCE
+================================================================================
+
+  Device hotspot:
+        SSID:      SmartGateway-Setup
+        Password:  gateway1234
+        IP:        192.168.4.1
+        Setup:     http://192.168.4.1  (hotspot only)
+
+  Device admin (factory):
+        Username:  admin
+        Password:  admin123
+        Change it in the desktop app: Device settings.
+
+  Desktop app:
+        python main.py
+        or dist\SmartGatewayAdmin.exe
+        App login is local to the PC.
+        Device login is per device.
+
+  Network ports:
+        Admin API:      TCP 8080
+        Discovery:      UDP 4210
+        Setup page:     TCP 80 (hotspot only)
+        Backend:        TCP 3000 by default
+
+  Relay:
+        GPIO 26
+        Active HIGH
+        OFF at boot
+        COM-NO for normally-off load
+        Add 10 k pull-down from GPIO 26 to GND
+
+  Payment:
+        QR expiry:      300 seconds (5 minutes)
+        Status polling: every 600 ms
+        Max cards:      10
+        Max logged:     15 transactions
+        Relay test:     1 to 60 seconds
+        Mode 2:         fixed 5 seconds
+
+  Default backend:
+        https://upirelay.up.railway.app
+        Device key: sg_device_secret_key_123
+
+  Relay formulas:
+        Timer:         ON time = D
+        Pulse message: ON time = A; total = A + W
+        Pulse count:   ON time = N x A; total = N x A + (N - 1) x B
+        Mode 2:        ON time = 5
+
+  Relay safety:
+        * Relay OFF means the load is OFF only if you use COM-NO.
+        * Do not use NC for game control.
+        * Use a qualified electrician for mains wiring.
+        * Use a flyback diode for DC inductive loads.
+        * Use an RC snubber/MOV for AC inductive loads.
+        * Never work on live wiring.
+
+
+================================================================================
+APPENDIX A. LOCAL ADMIN API
+================================================================================
+
+The device serves JSON only on port 8080. It never serves HTML on the LAN. All
+endpoints except info, challenge, and login require:
+
+        Authorization: Bearer <session token>
+
+Endpoints:
+        GET  /api/v1/info                 Device name, firmware, MAC, service
+        GET  /api/v1/auth/challenge       One-time login nonce
+        POST /api/v1/auth/login           {"user":"admin","proof":"<hmac>"}
+        POST /api/v1/auth/logout          End the session
+        GET  /api/v1/status               Live state, relay, payment
+        GET  /api/v1/config               Full configuration and cards
+        POST /api/v1/config               Partial update (name, backendUrl,
+                                          deviceKey, adminUser, adminPass,
+                                          rules, mode2Enabled)
+        POST /api/v1/service              {"enabled":true|false}
+        POST /api/v1/relay/test           {"seconds":1..60}
+        POST /api/v1/relay/off            {}  (emergency stop)
+        POST /api/v1/payment/start        {"amount":10,"duration":180}
+        POST /api/v1/payment/cancel       {}  (cancel QR only)
+        GET  /api/v1/transactions         Last 15 transactions
+        GET  /api/v1/wifi/scan            Hotspot only
+        POST /api/v1/wifi                 {"ssid":"...","pass":"..."} hotspot only
+        POST /api/v1/restart              Reboot the device
+
+Example: relay test with curl
+
+        curl -X POST http://192.168.1.50:8080/api/v1/relay/test \
+             -H "Authorization: Bearer <token>" \
+             -H "Content-Type: application/json" \
+             -d "{\"seconds\":5}"
+
+The login proof is:
+
+        HMAC-SHA256(key = device admin password,
+                    message = "<username>:<nonce>")
+
+The password itself is never sent.
+
+
+================================================================================
+APPENDIX B. PIN MAP
+================================================================================
+
+  ESP32 pin   Function          Direction / notes
+  ----------  ----------------  ----------------------------------------------
+  GPIO 26     Relay IN          Output, active HIGH, 10 k pull-down to GND
+  GPIO 32     Button ENTER      Input, internal pull-up, to GND
+  GPIO 13     Button DOWN       Input, internal pull-up, to GND
+  GPIO 25     Button UP         Input, internal pull-up, to GND
+  GPIO 16     Button RIGHT      Input, internal pull-up, to GND
+  GPIO 33     Button LEFT       Input, internal pull-up, to GND
+  GPIO 23     TFT MOSI          SPI output
+  GPIO 18     TFT SCLK          SPI clock
+  GPIO 19     TFT MISO          SPI input (usually unused)
+  GPIO 5      TFT CS            Output
+  GPIO 21     TFT DC            Output
+  GPIO 22     TFT RST           Output
+  GPIO 4      TFT BL            Output, backlight PWM
+  3.3 V       TFT VCC           Check the module's requirement
+  GND         TFT GND           Common ground
+  5 V         Relay VCC         From the 5 V supply
+  GND         Relay GND         Common ground with the ESP32
+
+================================================================================
+END OF DOCUMENT
+================================================================================

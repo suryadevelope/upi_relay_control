@@ -148,8 +148,8 @@ class FakeDevice:
             if len(body["rules"]) > 10:
                 return 400, {"success": False, "error": "At most 10 payment cards are allowed"}
             for r in body["rules"]:
-                if not 1 <= r["duration"] <= 3600:
-                    return 400, {"success": False, "error": "Relay time must be between 1 and 3600 seconds"}
+                if not 1 <= r["duration"] <= 86400:
+                    return 400, {"success": False, "error": "Relay time must be between 1 and 86400 seconds"}
                 if not 1 <= r["amount"] <= 100000:
                     return 400, {"success": False, "error": "Card amount must be between 1 and 100000"}
             self.rules = body["rules"]

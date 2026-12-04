@@ -1,3 +1,128 @@
 <resources>
-    <string name="app_name">FUNHUB_DEV</string>
+    <string name="app_name">FunHub Admin</string>
+
+    <!-- Login -->
+    <string name="login_brand">FunHub Admin</string>
+    <string name="login_tagline">Local control for your Smart Gateway payment devices</string>
+    <string name="login_username">Username</string>
+    <string name="login_password">Password</string>
+    <string name="login_confirm">Confirm password</string>
+    <string name="login_create_title">Create admin account</string>
+    <string name="login_create_subtitle">First run: create the local admin account for this app. It stays on this phone.</string>
+    <string name="login_signin_title">Welcome back</string>
+    <string name="login_signin_subtitle">Sign in to manage the devices on your network.</string>
+    <string name="login_create_button">Create account</string>
+    <string name="login_signin_button">Sign in</string>
+    <string name="login_note_create">Use at least 8 characters. Only a salted PBKDF2 hash is stored on this phone.</string>
+    <string name="login_note_signin">This is the app login, separate from each device\'s admin login.</string>
+
+    <!-- Devices -->
+    <string name="devices_title">FunHub Admin</string>
+    <string name="devices_subtitle">Smart Gateway devices</string>
+    <string name="devices_scan">Scan network</string>
+    <string name="devices_add_ip">Add by IP</string>
+    <string name="devices_scanning">Scanning the local network…</string>
+    <string name="devices_empty_title">No devices yet</string>
+    <string name="devices_empty_body">Connect this phone to the same Wi-Fi as your Smart Gateway, then tap Scan network. You can also add the device hotspot address 192.168.4.1 by IP.</string>
+    <string name="devices_logout">Log out of app</string>
+
+    <!-- Device tabs -->
+    <string name="tab_overview">Overview</string>
+    <string name="tab_cards">Cards</string>
+    <string name="tab_wifi">Wi-Fi</string>
+    <string name="tab_settings">Settings</string>
+    <string name="tab_history">History</string>
+    <string name="device_disconnect">Disconnect device</string>
+
+    <!-- Overview -->
+    <string name="overview_device_status">DEVICE STATUS</string>
+    <string name="overview_relay_off">RELAY OFF</string>
+    <string name="overview_relay_on">RELAY ON</string>
+    <string name="overview_service_on">SERVICE ON</string>
+    <string name="overview_service_off">SERVICE STOPPED</string>
+    <string name="overview_payment">Payment</string>
+    <string name="overview_wifi">Internet (Wi-Fi)</string>
+    <string name="overview_relay_remaining">Relay remaining</string>
+    <string name="overview_state">Device state</string>
+    <string name="overview_no_payment">No active payment</string>
+    <string name="overview_refresh">Refresh</string>
+    <string name="overview_actions">Quick actions</string>
+    <string name="overview_enable">Enable service</string>
+    <string name="overview_stop">Stop service</string>
+    <string name="overview_cancel_payment">Cancel payment</string>
+    <string name="overview_restart">Restart device</string>
+    <string name="overview_relay_off_now">Relay OFF now</string>
+    <string name="overview_relay_test">Relay test</string>
+    <string name="overview_relay_test_body">Run the relay without a payment to check wiring and the load. The device must be idle and the service enabled.</string>
+    <string name="overview_seconds">Seconds (1–60)</string>
+    <string name="overview_test_relay">Test relay</string>
+    <string name="overview_mode2_title">Mode 2 · 5-second play</string>
+    <string name="overview_mode2_body">Every successful payment runs the relay for a fixed 5 seconds, overriding each card\'s behaviour. The amount still comes from the card.</string>
+
+    <!-- Cards -->
+    <string name="cards_title">Payment cards</string>
+    <string name="cards_body">Each card is an amount plus the relay action that runs after a verified payment. Up to 10 cards. Changes are local until you save them to the device.</string>
+    <string name="cards_add">Add card</string>
+    <string name="cards_save">Save to device</string>
+    <string name="cards_edit">Edit</string>
+    <string name="cards_up">Up</string>
+    <string name="cards_down">Down</string>
+    <string name="cards_delete">Delete</string>
+    <string name="cards_reload">Reload</string>
+    <string name="cards_empty_title">No payment cards</string>
+    <string name="cards_empty_body">Add a card to choose an amount and the relay action that runs after payment.</string>
+    <string name="card_edit_title">Edit card</string>
+    <string name="card_add_title">Add card</string>
+    <string name="card_amount">Amount (₹)</string>
+    <string name="card_mode">Relay behaviour</string>
+    <string name="card_on">ON seconds</string>
+    <string name="card_count">Pulse count</string>
+    <string name="card_off">OFF seconds</string>
+    <string name="card_wait">Wait seconds</string>
+    <string name="card_message">Message (pulse message mode)</string>
+    <string name="card_save">Save card</string>
+
+    <!-- Wi-Fi -->
+    <string name="wifi_note">Wi-Fi can only be changed while this phone is connected to the device\'s own hotspot (for example SmartGateway-Setup). Scanning works the same way.</string>
+    <string name="wifi_current">Current Wi-Fi</string>
+    <string name="wifi_scan">Scan networks</string>
+    <string name="wifi_ssid">Wi-Fi name (SSID)</string>
+    <string name="wifi_password">Wi-Fi password</string>
+    <string name="wifi_save">Save Wi-Fi and connect</string>
+    <string name="wifi_none">No networks scanned yet.</string>
+    <string name="wifi_open">Open</string>
+    <string name="wifi_secured">Secured</string>
+
+    <!-- Settings -->
+    <string name="settings_default_warning">This device still uses the factory admin password. Change it below before deploying the device.</string>
+    <string name="settings_identity">Device identity and backend</string>
+    <string name="settings_name">Device name</string>
+    <string name="settings_backend_url">Backend URL</string>
+    <string name="settings_device_key">Backend device key</string>
+    <string name="settings_device_key_helper">Leave blank to keep the current key.</string>
+    <string name="settings_admin_login">Device admin login</string>
+    <string name="settings_admin_user">Admin username</string>
+    <string name="settings_admin_pass">New admin password (6–32)</string>
+    <string name="settings_admin_pass2">Confirm new password</string>
+    <string name="settings_save">Save device settings</string>
+
+    <!-- Transactions -->
+    <string name="transactions_title">Transactions</string>
+    <string name="transactions_subtitle">Last 15 payments, newest first.</string>
+    <string name="transactions_refresh">Refresh</string>
+    <string name="transactions_empty">No transactions recorded yet.</string>
+
+    <!-- Generic -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_ok">OK</string>
+    <string name="action_save">Save</string>
+    <string name="action_sign_in">Sign in</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_scan">Scan</string>
+    <string name="action_retry">Retry</string>
+    <string name="device_login_title">Device login</string>
+    <string name="device_login_hint">Use the device admin account. Factory default: admin / admin123.</string>
+    <string name="add_device_title">Add device by IP</string>
+    <string name="add_device_hint">Use this when discovery cannot see the device, for example on the device hotspot at 192.168.4.1 or across routers.</string>
+    <string name="add_device_ip">Device IP address</string>
 </resources>

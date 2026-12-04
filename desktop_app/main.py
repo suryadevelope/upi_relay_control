@@ -36,6 +36,7 @@ MODE_LABELS = {
 }
 
 MAX_PULSE_COUNT = 200
+MAX_RELAY_SECONDS = 86400  # 24 hours, must match MAX_RELAY_SECONDS in Config.h
 
 
 # ---------------------------------------------------------------------------
@@ -446,12 +447,12 @@ class App(tk.Tk):
 
         try:
             if mode == MODE_TIMER:
-                on_sec = int_field(self.card_on, "ON seconds", 1, 3600)
+                on_sec = int_field(self.card_on, "ON seconds", 1, MAX_RELAY_SECONDS)
                 rule.update(duration=on_sec, pulseCount=1, pulseOnSec=2, pulseOffSec=1,
                             pulseWaitSec=60, pulseMessage="Best of luck for the game")
             elif mode == MODE_PULSE_MESSAGE:
-                on_sec = int_field(self.card_on, "ON seconds", 1, 3600)
-                wait = int_field(self.card_wait, "Wait seconds", 1, 3600)
+                on_sec = int_field(self.card_on, "ON seconds", 1, MAX_RELAY_SECONDS)
+                wait = int_field(self.card_wait, "Wait seconds", 1, MAX_RELAY_SECONDS)
                 msg = self.card_message.get().strip() or "Best of luck for the game"
                 if len(msg) > 31:
                     messagebox.showerror(APP_TITLE, "Message must be at most 31 characters.")
@@ -460,8 +461,8 @@ class App(tk.Tk):
                             pulseWaitSec=wait, pulseMessage=msg)
             else:  # MODE_PULSE_COUNT
                 count = int_field(self.card_count, "Pulse count", 1, MAX_PULSE_COUNT)
-                on_sec = int_field(self.card_on, "ON seconds", 1, 3600)
-                off = int_field(self.card_off, "OFF seconds", 1, 3600)
+                on_sec = int_field(self.card_on, "ON seconds", 1, MAX_RELAY_SECONDS)
+                off = int_field(self.card_off, "OFF seconds", 1, MAX_RELAY_SECONDS)
                 rule.update(duration=on_sec, pulseCount=count, pulseOnSec=on_sec, pulseOffSec=off,
                             pulseWaitSec=60, pulseMessage="Best of luck for the game")
         except ValueError:

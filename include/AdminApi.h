@@ -335,8 +335,9 @@ private:
                     sendError(400, "Card amount must be between 1 and 100000");
                     return;
                 }
-                if (duration < 1 || duration > 3600) {
-                    sendError(400, "Relay time must be between 1 and 3600 seconds");
+                if (duration < 1 || duration > MAX_RELAY_SECONDS) {
+                    sendError(400, "Relay time must be between 1 and " +
+                                   String(MAX_RELAY_SECONDS) + " seconds");
                     return;
                 }
                 if (mode > 2) {
@@ -347,8 +348,10 @@ private:
                     sendError(400, "Pulse count must be between 1 and 200");
                     return;
                 }
-                if (pulseOnSec > 3600 || pulseOffSec > 3600 || pulseWaitSec > 3600) {
-                    sendError(400, "Pulse seconds must be between 0 and 3600");
+                if (pulseOnSec > MAX_RELAY_SECONDS || pulseOffSec > MAX_RELAY_SECONDS ||
+                    pulseWaitSec > MAX_RELAY_SECONDS) {
+                    sendError(400, "Pulse seconds must be between 0 and " +
+                                   String(MAX_RELAY_SECONDS));
                     return;
                 }
                 if (pulseMessage.length() > 31) {
