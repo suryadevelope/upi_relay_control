@@ -1,5 +1,7 @@
 const https = require('https');
 const Razorpay = require('razorpay');
+const jsQR = require('jsqr');
+const { Jimp } = require('jimp');
 const QRCode = require('qrcode');
 const config = require('./config');
 
@@ -107,13 +109,10 @@ class RazorpayService {
       const response = await this.instance.qrCode.create(options);
       console.log(`[RAZORPAY] QR Code created: ${response.id} (${Date.now() - t0} ms)`);
 
-      // Fast deterministic UPI intent construction (verified with live Razorpay payments).
-      const trVal = `${response.id.replace(/^qr_/, '')}qrv2`;
-      const vpa = config.MERCHANT_VPA || 'funnhub151684.rzp@rxairtel';
-      const name = config.MERCHANT_NAME || 'FUNNHUB';
-      const note = `Payment To ${name}`;
-      const qrPayload = `upi://pay?am=${amount.toFixed(2)}&cu=INR&mc=5811&mode=22&pa=${vpa}&pn=${encodeURIComponent(name)}&tn=${encodeURIComponent(note)}&tr=${trVal}`;
-      console.log(`[RAZORPAY] Fast UPI payload generated: ${qrPayload}`);
+      // Decode Razorpay's official QR image to get the exact unmodified upi:// payload
+      // (preserving Razorpay's real pa, mc, mode, tr, and NPCI signature parameters).
+      const qrPayload = await decodeQrFromImageUrl(response.image_url);
+      console.log(`[RAZORPAY] Decoded official UPI payload (${Date.now() - t0} ms): ${qrPayload}`);
 
       // Generate self-hosted local offline QR code image DataURL using npm qrcode library
       let qrImageUrl = '';
